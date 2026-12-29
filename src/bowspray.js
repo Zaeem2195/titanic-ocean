@@ -397,6 +397,9 @@ export class BowSpray {
           uDisp1: shared.uDisp1,
           uWakeStrength: shared.uWakeStrength,
           uBowSurge: shared.uBowSurge,
+          uWakeMap: shared.uWakeMap,
+          uWakeFrame: shared.uWakeFrame,
+          uWay: shared.uWay,
           uField: { value: this.fieldTex },
           uShipSpeed: this.shipSpeed,
         },
@@ -501,8 +504,8 @@ export class BowSpray {
     }
     if (!on) return;
 
-    const surge = bowSurge(ship.position.x, ship.position.z, time, seaState);
     const speed = this.shipSpeed.value;
+    const surge = bowSurge(ship.position.x, ship.position.z, time, seaState, speed, yaw);
 
     // Record the throw for every moment since the last frame, plus one to interpolate toward
     const slot = Math.floor(time / SLOT_DT) + 1;

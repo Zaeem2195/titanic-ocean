@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { wavesGLSL, MAX_WAVE_AMP, bowSurge } from './waves.js';
 import { HALF_BEAM_GLSL } from './hullform.js';
 import { PANO_GLSL, SUN_IRRADIANCE } from './atmosphere.js';
+import { Wake } from './wake.js';
 import { WaveSpectrum, createFoamTexture, CASCADES, CASCADE_MSS } from './spectrum.js';
 
 /**
@@ -105,7 +106,9 @@ const cascadeGLSL = CASCADES.map((c, i) => {
 const WAKE_GLSL = /* glsl */ `
   uniform vec2 uShipPos;
   uniform float uShipYaw;
-  uniform float uWakeCurve; // 1 / radius of the turn she is making
+  uniform sampler2D uWakeMap; // the wake she has laid: race, churned water, slick, wave height
+  uniform vec3 uWakeFrame;    // middle of that picture and metres across it
+  uniform float uWay;         // speed ahead as a share of cruising speed
   uniform float uWakeStrength;
   uniform float uBowSurge;
   uniform sampler2D uFoamTex;
@@ -122,23 +125,30 @@ const WAKE_GLSL = /* glsl */ `
     float n2 = lump(vec2(xz.x / 23.0, side * 0.41 + 0.63));
     line = 0.45 + 0.17 * ap + (n - 0.5) * min(ap * 0.20, 3.2) + (n2 - 0.5) * min(ap * 0.07, 0.9);
     width = 0.62 + 0.060 * ap;
-    // Climbs straight from the stem, then dies away aft
-    amp = 2.55 * uBowSurge * (1.0 - exp(-max(a + 0.4, 0.0) / 4.6)) * exp(-ap / 29.0) * (0.56 + 0.56 * n + 0.32 * n2);
+    // Climbs straight from the stem, then dies away aft; driven faster it carries further along her side
+    float far_ = clamp(uWay, 0.45, 1.8);
+    amp = 2.55 * uBowSurge * (1.0 - exp(-max(a + 0.4, 0.0) / (4.6 * sqrt(far_)))) * exp(-ap / (29.0 * far_)) * (0.56 + 0.56 * n + 0.32 * n2);
   }
 
   vec2 toShip(vec2 xz) {
     vec2 rel = xz - uShipPos;
     float cy = cos(uShipYaw), sy = sin(uShipYaw);
     vec2 l = vec2(rel.x * cy - rel.y * sy, rel.x * sy + rel.y * cy);
-    // The wake lies along the way she came
-    float aft = max(-110.0 - l.x, 0.0);
-    l.y += clamp(0.5 * uWakeCurve * aft * aft, -0.8 * aft, 0.8 * aft);
     return l;
   }
 
-  // Bow wave, diverging Kelvin arms, transverse stern waves and the hollow behind the screws
-  float shipWakeHeight(vec2 xz) {
+  vec4 wakeAt(vec2 xz) {
+    vec2 uv = (xz - uWakeFrame.xy) / uWakeFrame.z;
+    vec2 e = smoothstep(0.5, 0.46, abs(uv));
+    vec4 w = textureLod(uWakeMap, uv + 0.5, 0.0) * e.x * e.y;
+    w.a = w.a / (1.0 + 0.16 * abs(w.a)); // crossing waves break rather than tower
+    return w;
+  }
+
+  // The waves that keep station with her: bow wave, and the hollow behind the screws
+  float bowWaveHeight(vec2 xz) {
     vec2 l = toShip(xz);
+    if (uWakeStrength < 0.004 || l.x < -200.0 || l.x > 145.0 || abs(l.y) > 50.0) return 0.0;
     float lx = l.x, az = abs(l.y);
     float w = shipHalfBeam(lx);
 
@@ -165,24 +175,15 @@ const WAKE_GLSL = /* glsl */ `
       }
     }
 
-    if (lx < 118.0 && lx > -640.0) {
-      float aft = 118.0 - lx;
-      float arm = 3.0 + aft * 0.335;
-      float d = az - arm;
-      float width = 5.0 + aft * 0.045;
-      float env = smoothstep(0.0, 40.0, aft) * exp(-aft / 230.0);
-      h += env * exp(-(d * d) / (width * width)) * cos(d * 0.42 + aft * 0.03) * 0.55;
-    }
-    if (lx < -120.0 && lx > -640.0) {
+    if (lx < -120.0) {
       float aft = -120.0 - lx;
-      float lane = exp(-(az * az) / pow(16.0 + aft * 0.16, 2.0));
-      // Transverse wavelength for 11 m/s is about 77 m
-      h += lane * cos(aft * 0.0815 + 2.4) * 0.42 * exp(-aft / 260.0) * smoothstep(0.0, 14.0, aft);
       float st = az / 6.0;
       h -= 0.45 * exp(-st * st) * smoothstep(0.0, 10.0, aft) * exp(-aft / 26.0);
     }
     return h * uWakeStrength;
   }
+
+  float shipWakeHeight(vec2 xz) { return bowWaveHeight(xz) + wakeAt(xz).a; }
 `;
 
 /** Height of the sea (swell, wind waves and the ship's own waves) for things that spring from it. */
@@ -270,8 +271,9 @@ const VERTEX = /* glsl */ `
     vec2 at = xz + disp.xz;
     vShipXZ = at;
     vec2 l = toShip(at);
-    if (uWakeStrength > 0.01 && abs(l.x) < 660.0 && abs(l.y) < 280.0) {
-      disp.y += shipWakeHeight(at);
+    disp.y += wakeAt(at).a;
+    if (uWakeStrength > 0.004 && abs(l.x) < 200.0 && abs(l.y) < 60.0) {
+      disp.y += bowWaveHeight(at);
       #ifdef BOW_PATCH
         // The lip outruns the wave beneath it and pitches over
         float side = l.y < 0.0 ? -1.0 : 1.0;
@@ -388,6 +390,10 @@ const FRAGMENT = /* glsl */ `
     gust = mix(0.55, 1.35, smoothstep(0.30, 0.70, gust));
     float chop = mix(0.25, 1.0, clamp(uSeaState, 0.0, 1.0)) * max(1.0, uSeaState);
     float ripple = mix(0.35, 1.0, clamp(uSeaState, 0.0, 1.0)) * gust;
+    vec4 laid = wakeAt(vShipXZ);
+    // Water the ship has passed over lies smoother than the sea about it
+    ripple *= 1.0 - 0.55 * laid.b;
+    chop *= 1.0 - 0.30 * laid.b;
 
     vec2 uv0 = ROT0 * xz / SIZE0, uv1 = ROT1 * xz / SIZE1, uv2 = ROT2 * xz / SIZE2;
     vec4 s0 = texture2D(uSlope0, uv0);
@@ -405,10 +411,14 @@ const FRAGMENT = /* glsl */ `
     vec2 ls = toShip(vShipXZ);
     float lx = ls.x, lz = ls.y, absZ = abs(lz);
     float wakeH = 0.0;
-    if (uWakeStrength > 0.01 && abs(lx) < 660.0 && absZ < 280.0) {
+    if (uWakeStrength > 0.004 && abs(lx) < 200.0 && absZ < 60.0) {
       float e = clamp(dist * 0.0022, 0.22, 1.4);
-      wakeH = shipWakeHeight(vShipXZ);
-      slope += vec2(shipWakeHeight(vShipXZ + vec2(e, 0.0)) - wakeH, shipWakeHeight(vShipXZ + vec2(0.0, e)) - wakeH) / e;
+      wakeH = bowWaveHeight(vShipXZ);
+      slope += vec2(bowWaveHeight(vShipXZ + vec2(e, 0.0)) - wakeH, bowWaveHeight(vShipXZ + vec2(0.0, e)) - wakeH) / e;
+    }
+    {
+      float e = uWakeFrame.z / 2048.0;
+      slope += vec2(wakeAt(vShipXZ + vec2(e, 0.0)).a - laid.a, wakeAt(vShipXZ + vec2(0.0, e)).a - laid.a) / e;
     }
     vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
     // Never let a facet turn away from the viewer
@@ -531,11 +541,11 @@ const FRAGMENT = /* glsl */ `
     float outsideHull = mix(1.0, step(w - 0.1, absZ) + step(134.4, lx) + step(lx, -128.0), uHullMaskStrength);
     outsideHull = clamp(outsideHull, 0.0, 1.0);
 
-    float wakeFoam = 0.0;
-    float churned = 0.0;
+    float wakeFoam = clamp(laid.r, 0.0, 1.0);
+    float churned = clamp(laid.g, 0.0, 1.0);
     float glass = 0.0; // clear water lifted thin enough to glow
     float distOutBow = distOut;
-    if (uWakeStrength > 0.01 && lx < 140.0 && lx > -1500.0 && absZ < 420.0) {
+    if (uWakeStrength > 0.004 && lx < 140.0 && lx > -135.0 && absZ < 90.0) {
       float n1 = fbm(xz * 0.11);
       float n2 = fbm(xz * 0.034 + 4.2);
       float a = 133.6 - lx;
@@ -549,8 +559,9 @@ const FRAGMENT = /* glsl */ `
         // Metres since this patch of sea was hit by the breaking crest: foam is fresh there and ages inward
         float since = max(0.0, ap - max(0.0, distOutBow - 0.45) / 0.17);
         float under = 1.0 - smoothstep(0.30, 1.55, u + (n1 - 0.5) * 1.1 + (tear - 0.4) * 0.9);
-        float fresh = exp(-since / 7.0) * exp(-ap / 58.0);
-        float old = exp(-since / 40.0) * exp(-ap / 95.0) * (0.30 + 0.75 * smoothstep(0.35, 0.70, n1 * 0.6 + n2 * 0.4));
+        float far_ = clamp(uWay, 0.45, 1.8);
+        float fresh = exp(-since / 7.0) * exp(-ap / (58.0 * far_));
+        float old = exp(-since / 40.0) * exp(-ap / (95.0 * far_)) * (0.30 + 0.75 * smoothstep(0.35, 0.70, n1 * 0.6 + n2 * 0.4));
         // The first metres are a clear glassy sheet that has not broken yet
         float broke = smoothstep(0.4, 5.5, a + (n1 - 0.5) * 3.0 + (tear - 0.4) * 5.0);
         // Water draining off the lip pulls the foam into ribs down the face
@@ -573,32 +584,8 @@ const FRAGMENT = /* glsl */ `
       float skinW = 0.5 + 3.6 * along * (0.55 + 0.9 * n1);
       float skin = lx > -130.0 ? smoothstep(0.03, 0.22, along) * exp(-pow(max(distOut, 0.0) / skinW, 1.5)) * (0.42 + 0.30 * along) * smoothstep(0.22, 0.62, n1 + 0.10) : 0.0;
 
-      // Screw race: a long pale road astern that spreads and dissolves
-      float aft = -124.0 - lx;
-      float race = 0.0;
-      if (aft > 0.0) {
-        float half_ = 9.5 + 17.0 * (1.0 - exp(-aft / 170.0)) + aft * 0.012;
-        float edge = absZ + (n2 - 0.5) * half_ * 0.9;
-        float lane = 1.0 - smoothstep(half_ * 0.55, half_ * 1.12, edge);
-        float age = exp(-aft / 330.0);
-        // Two brighter bands from the wing propellers
-        float band = exp(-pow((absZ - half_ * 0.48) / (half_ * 0.26), 2.0));
-        // Foam is drawn out into strands and boils left by the screws
-        vec2 sUv = vec2(lx * 0.0105, lz * 0.052) + (vec2(n1, n2) - 0.5) * 0.16;
-        float strands = smoothstep(0.30, 0.72, texture2D(uFoamTex, sUv).b * 0.62 + texture2D(uFoamTex, sUv * 2.3 + 0.3).a * 0.38);
-        float boil = smoothstep(0.45, 0.80, fbm(ls * 0.055 + vec2(0.0, 7.7)));
-        race = lane * smoothstep(0.0, 9.0, aft) * (0.16 + 0.26 * band + 0.42 * strands + 0.24 * boil - 0.10) * age;
-        race += lane * exp(-aft / 30.0) * 0.32;
-        churned = lane * (0.25 * exp(-aft / 700.0) + 0.75 * exp(-aft / 210.0));
-      }
-
-      // Breaking tips along the diverging Kelvin arms
-      float ka = 118.0 - lx;
-      float kd = (absZ - (3.0 + ka * 0.335)) / (2.2 + ka * 0.022);
-      float kelvin = ka > 0.0 ? exp(-kd * kd) * smoothstep(20.0, 60.0, ka) * exp(-ka / 190.0) * smoothstep(0.42, 0.72, n1) * 0.55 : 0.0;
-
-      wakeFoam = clamp(max(bowFoam, skin) + 0.35 * min(bowFoam, skin) + race + kelvin, 0.0, 1.0) * uWakeStrength;
-      churned = clamp(churned + bowFoam * 0.9 + skin * 0.7, 0.0, 1.0) * uWakeStrength;
+      wakeFoam = clamp(wakeFoam + (max(bowFoam, skin) + 0.35 * min(bowFoam, skin)) * uWakeStrength, 0.0, 1.0);
+      churned = clamp(churned + (bowFoam * 0.9 + skin * 0.7) * uWakeStrength, 0.0, 1.0);
     }
 
     // Iceberg waterline frothy surf collar (feathered lacy foam)
@@ -735,6 +722,8 @@ export class Ocean extends THREE.Mesh {
     const spectrum = new WaveSpectrum(renderer, anisotropy);
     const textureMatrix = new THREE.Matrix4();
     const eye = new THREE.Vector3();
+    const foamTex = createFoamTexture(renderer, anisotropy);
+    const wake = new Wake(renderer, foamTex);
 
     const uniforms = {
       ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
@@ -743,7 +732,10 @@ export class Ocean extends THREE.Mesh {
       uSlope0: { value: spectrum.targets[0].textures[1] },
       uSlope1: { value: spectrum.targets[1].textures[1] },
       uSlope2: { value: spectrum.targets[2].textures[1] },
-      uFoamTex: { value: createFoamTexture(renderer, anisotropy) },
+      uFoamTex: { value: foamTex },
+      uWakeMap: { value: wake.texture },
+      uWakeFrame: { value: wake.frame },
+      uWay: { value: 1.0 },
       uSkyEnv: { value: sky.envRT.texture },
       uSkyLut: { value: sky.lutRT.texture },
       mirrorSampler: { value: mirrorRenderTarget.texture },
@@ -768,7 +760,6 @@ export class Ocean extends THREE.Mesh {
       uSinkSize: { value: new THREE.Vector2(20, 12) },
       uSinkBoil: { value: 0.0 },
       uIcebergSize: { value: new THREE.Vector2(43, 25) },
-      uWakeCurve: { value: 0.0 },
       uIcebergPos: { value: new THREE.Vector2() },
       uIcebergActive: { value: 0.0 },
       uNightFactor: { value: 0.0 },
@@ -797,6 +788,8 @@ export class Ocean extends THREE.Mesh {
     this.receiveShadow = true;
     this.renderOrder = 1;
     this.spectrum = spectrum;
+    this.wake = wake;
+    this._lastTime = null;
     this.sky = sky;
     this._hideList = [];
 
@@ -948,14 +941,24 @@ export class Ocean extends THREE.Mesh {
     if (s.icebergPos) u.uIcebergPos.value.copy(s.icebergPos);
     if (s.icebergSize) u.uIcebergSize.value.copy(s.icebergSize);
     else u.uIcebergSize.value.set(43, 25);
-    u.uWakeCurve.value = s.wakeCurve ?? 0.0;
     u.uIcebergActive.value = s.icebergActive ?? 0.0;
     u.uNightFactor.value = s.nightFactor ?? this.sky.nightFactor;
     if (s.flarePos) u.uFlarePos.value.copy(s.flarePos);
     u.uFlareIntensity.value = s.flareIntensity ?? 0.0;
     u.uShipYaw.value = s.shipYaw ?? 0.0;
-    u.uBowSurge.value = bowSurge(shipPos.x, shipPos.z, time, seaState);
-    const patchOn = u.uWakeStrength.value > 0.02;
+    // How fast she is really going, or a fair guess from the strength of the wake
+    const way = s.speed ?? 11 * Math.pow(u.uWakeStrength.value, 2 / 3);
+    u.uWay.value = Math.max(0, way / 11);
+    u.uBowSurge.value = bowSurge(shipPos.x, shipPos.z, time, seaState, way, u.uShipYaw.value);
+    this.wake.speed = way;
+    this.wake.update(this._lastTime === null ? 0 : Math.max(0, time - this._lastTime), time, shipPos, u.uShipYaw.value, {
+      drive: s.drive ?? u.uWakeStrength.value,
+      churn: s.churn ?? 0,
+      push: s.push ?? 1,
+      strength: s.laying ?? Math.min(1, u.uWakeStrength.value * 1.5),
+    });
+    this._lastTime = time;
+    const patchOn = u.uWakeStrength.value > 0.01;
     u.uPatchOn.value = patchOn ? 1 : 0;
     this.bowPatch.visible = patchOn;
     this.bowPatch.position.set(shipPos.x - this.position.x, 0, shipPos.z - this.position.z);

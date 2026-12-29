@@ -48,9 +48,11 @@ export function getWaveHeight(x, z, t, seaState = 1.0) {
 /**
  * How hard the bow is digging in: above 1 as it meets a rising swell, below 1 as the sea falls away.
  */
-export function bowSurge(shipX, shipZ, t, seaState = 1.0, speed = 11.0) {
-  const x = shipX + 133;
-  const lift = (getWaveHeight(x + speed * 0.5, shipZ, t + 0.5, seaState) - getWaveHeight(x, shipZ, t, seaState)) / 0.5;
+export function bowSurge(shipX, shipZ, t, seaState = 1.0, speed = 11.0, yaw = 0) {
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  const on = 133 + speed * 0.5;
+  const lift = (getWaveHeight(shipX + on * c, shipZ - on * s, t + 0.5, seaState) - getWaveHeight(shipX + 133 * c, shipZ - 133 * s, t, seaState)) / 0.5;
   return 1 + 0.34 * Math.max(-1, Math.min(1.3, lift / 1.3));
 }
 

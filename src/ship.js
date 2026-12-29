@@ -415,10 +415,12 @@ function createAnimatedFlag(texture, width, height, phaseOffset) {
       uMap: { value: texture },
       uTime: { value: 0 },
       uPhase: { value: phaseOffset },
+      uBlow: { value: 1 }, // how hard it is being blown: 0 hangs limp, 1 stands straight out
     },
     vertexShader: /* glsl */ `
       uniform float uTime;
       uniform float uPhase;
+      uniform float uBlow;
       varying vec2 vUv;
       varying float vWave;
       void main() {
@@ -427,9 +429,15 @@ function createAnimatedFlag(texture, width, height, phaseOffset) {
         float wave = sin(fly * 10.5 - uTime * 7.8 + uPhase) * 0.65
                    + sin(fly * 18.0 - uTime * 11.2 + uPhase * 1.7) * 0.35;
         vec3 pos = position;
-        pos.z += wave * fly * 0.42;
+        pos.z += wave * fly * 0.42 * (0.55 + 0.45 * uBlow);
         pos.y += cos(fly * 7.0 - uTime * 5.2 + uPhase) * fly * 0.09;
-        vWave = wave * fly;
+        // With little wind the fly drops and the cloth folds in toward the staff
+        float hang = 1.0 - smoothstep(0.12, 0.75, uBlow);
+        float reach_ = -position.x;
+        pos.y -= hang * reach_ * (0.35 + 0.55 * fly);
+        pos.x += hang * reach_ * (0.20 + 0.42 * fly);
+        pos.z += hang * sin(fly * 7.0 + uv.y * 2.0) * 0.14 * fly;
+        vWave = wave * fly * (0.6 + 0.4 * uBlow) + hang * sin(fly * 9.0) * 0.6;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
       }
     `,
@@ -495,6 +503,9 @@ export function createTitanic(anisotropy = 8) {
   };
 
   const flagMaterials = [];
+  const flagMeshes = [];
+  let flagAway = null;
+  let flagTime = 0;
 
   // Procedural textures
   const hullTex = makeHullTextures(anisotropy);
@@ -1668,6 +1679,7 @@ export function createTitanic(anisotropy = 8) {
   ensignFlag.mesh.position.set(-134.3, deckY(-133.5) + 5.3, 0);
   sternRoot.add(ensignFlag.mesh);
   flagMaterials.push(ensignFlag.material);
+  flagMeshes.push(unionFlag.mesh, whiteStarFlag.mesh, ensignFlag.mesh);
 
   // 8. Complete 20-Lifeboat Fleet (16 Sculpted Whaleboats on Curved Welin Davits + 4 Engelhardt Collapsibles)
   const openBoatGeom = boatGeometry({ open: true });
@@ -2662,6 +2674,26 @@ export function createTitanic(anisotropy = 8) {
     flushLooseChairs,
     passengers,
     setDavit,
+    /** Flags stream down the wind the ship feels, and droop when there is little of it. */
+    setWind(wind, dt) {
+      const v = Math.hypot(wind.x, wind.z);
+      const c = Math.cos(group.rotation.y);
+      const s = Math.sin(group.rotation.y);
+      const away = Math.atan2(wind.x * s + wind.z * c, -(wind.x * c - wind.z * s));
+      const blow = Math.min(1.15, v / 9);
+      if (flagAway === null) flagAway = away;
+      let turn = away - flagAway;
+      turn -= Math.round(turn / (Math.PI * 2)) * Math.PI * 2;
+      flagAway += turn * (1 - Math.exp((-dt * (0.4 + v)) / 5));
+      flagTime += dt * (0.35 + 0.65 * blow);
+      flagMeshes.forEach((m, i) => {
+        m.rotation.y = flagAway + Math.sin(flagTime * 0.9 + i * 2) * 0.10;
+      });
+      for (const fm of flagMaterials) {
+        fm.uniforms.uTime.value = flagTime;
+        fm.uniforms.uBlow.value += (blow - fm.uniforms.uBlow.value) * (1 - Math.exp(-dt / 1.5));
+      }
+    },
     setRudderAngle(rad) {
       rudderPivot.rotation.y = rad;
     },
@@ -2718,9 +2750,6 @@ export function createTitanic(anisotropy = 8) {
     update(time, propSpeed = 1.0, night = false) {
       if (!night) passengers.atSea(time);
       hullUniforms.uHullTime.value = time;
-      for (const fm of flagMaterials) {
-        fm.uniforms.uTime.value = time;
-      }
       const dtApprox = lastShipUpdateTime === null ? 0.016 : THREE.MathUtils.clamp(time - lastShipUpdateTime, 0, 0.1);
       lastShipUpdateTime = time;
       propAngle += dtApprox * propSpeed * 5.2;

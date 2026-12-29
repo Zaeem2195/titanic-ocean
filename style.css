@@ -247,7 +247,13 @@ canvas {
   letter-spacing: 0.02em;
 }
 
-@media (max-width: 1220px) {
+@media (max-width: 1480px) {
+  .hint .more {
+    display: none;
+  }
+}
+
+@media (max-width: 1260px) {
   .hint,
   .control-panel > .divider:last-of-type {
     display: none;
@@ -282,4 +288,10 @@ canvas {
     flex-wrap: wrap;
     justify-content: center;
   }
+}
+
+.ship-speed {
+  display: inline-block;
+  min-width: 4.6em;
+  font-variant-numeric: tabular-nums;
 }

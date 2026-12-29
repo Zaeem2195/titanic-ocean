@@ -12,6 +12,8 @@ export function createSinkingAudio() {
   let ventGain = null;
   let muted = false;
   let active = false;
+  let allowed = false; // browsers keep pages silent until the visitor has touched something
+  let sea = null;
 
   const ensureCtx = () => {
     try {
@@ -49,7 +51,120 @@ export function createSinkingAudio() {
     return src;
   };
 
+  for (const type of ['keydown', 'pointerdown']) window.addEventListener(type, () => { allowed = true; }, { once: true });
+
+  const loop = (type, freq, q) => {
+    const src = makeNoise(3, true);
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    src.connect(f);
+    f.connect(g);
+    g.connect(masterGain);
+    src.start(0, Math.random() * 2);
+    return g;
+  };
+
+  /** The sounds of a ship under way, all left running and only made louder or softer. */
+  const startSea = () => {
+    const s = { wash: loop('lowpass', 420, 0.3), hiss: loop('bandpass', 2300, 0.5), wind: loop('bandpass', 380, 0.8), vent: loop('bandpass', 1350, 0.55) };
+    // Reciprocating engines: a deep hum that swells with every stroke
+    s.hum = ctx.createOscillator();
+    s.hum.type = 'triangle';
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 120;
+    s.engine = ctx.createGain();
+    s.engine.gain.value = 0;
+    const beat = ctx.createGain();
+    beat.gain.value = 0.55;
+    s.stroke = ctx.createOscillator();
+    const depth = ctx.createGain();
+    depth.gain.value = 0.45;
+    s.stroke.connect(depth);
+    depth.connect(beat.gain);
+    s.hum.connect(low);
+    low.connect(beat);
+    beat.connect(s.engine);
+    s.engine.connect(masterGain);
+    s.hum.start();
+    s.stroke.start();
+    return s;
+  };
+
   return {
+    /** Sea, engines and wind for the way she is going. `vent` is steam blowing off at the funnels. */
+    underWay({ speed = 0, revs = 0, wind = 0, vent = 0 }) {
+      if (!allowed || (muted && !sea)) return;
+      try {
+        if (!sea) {
+          if (!ensureCtx()) return;
+          sea = startSea();
+        }
+        const t = ctx.currentTime;
+        const v = Math.min(2, Math.abs(speed) / 11);
+        const r = Math.min(2, Math.abs(revs) / 11);
+        const to = (p, value) => p.setTargetAtTime(value, t, 0.35);
+        to(sea.wash.gain, 0.05 + 0.20 * v ** 1.4);
+        to(sea.hiss.gain, 0.012 + 0.034 * v ** 1.8);
+        to(sea.wind.gain, 0.10 * Math.min(1.4, wind / 18) ** 1.5);
+        to(sea.vent.gain, 0.17 * vent);
+        to(sea.engine.gain, r < 0.03 ? 0 : 0.10 + 0.13 * r);
+        to(sea.hum.frequency, 34 + 15 * r);
+        to(sea.stroke.frequency, 0.3 + 2.3 * r);
+      } catch {}
+    },
+
+    /** One long blast of the funnel whistles: three deep notes and the rush of steam behind them. */
+    playWhistle(length = 2.8) {
+      if (muted || !allowed || !ensureCtx()) return;
+      try {
+        const t = ctx.currentTime;
+        const out = ctx.createGain();
+        out.gain.setValueAtTime(0.0001, t);
+        out.gain.linearRampToValueAtTime(1, t + 0.28);
+        out.gain.setValueAtTime(1, t + length - 0.35);
+        out.gain.linearRampToValueAtTime(0.0001, t + length + 0.25);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(380, t);
+        lp.frequency.linearRampToValueAtTime(900, t + 0.4);
+        lp.connect(out);
+        out.connect(masterGain);
+        for (const [freq, level] of [[110, 0.16], [138.6, 0.12], [164.8, 0.11], [220.6, 0.05]]) {
+          for (const off of [-0.5, 0.45]) {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(freq * 0.94 + off, t);
+            osc.frequency.linearRampToValueAtTime(freq + off, t + 0.35);
+            osc.frequency.setValueAtTime(freq + off, t + length - 0.3);
+            osc.frequency.linearRampToValueAtTime(freq * 0.95 + off, t + length + 0.25);
+            g.gain.value = level;
+            osc.connect(g);
+            g.connect(lp);
+            osc.start(t);
+            osc.stop(t + length + 0.3);
+          }
+        }
+        const n = makeNoise(length + 0.3);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 1700;
+        bp.Q.value = 0.4;
+        const ng = ctx.createGain();
+        ng.gain.value = 0.045;
+        n.connect(bp);
+        bp.connect(ng);
+        ng.connect(out);
+        n.loop = true;
+        n.start(t);
+      } catch {}
+    },
+
     isMuted() {
       return muted;
     },

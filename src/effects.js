@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { getWaveHeight } from './waves.js';
 import { makeSmokeSprites, makeSpraySprites } from './textures.js';
+import { Wildlife } from './wildlife.js';
+import { WIND } from './plume.js';
 
 function createSoftSpriteTexture(size = 128) {
   const canvas = document.createElement('canvas');
@@ -734,77 +736,6 @@ class BurstPool {
 }
 
 /**
- * Create 8 lightweight animated ocean gulls gliding around the stern and quarters.
- */
-function createSeabirds() {
-  const group = new THREE.Group();
-
-  const wingGeom = new THREE.BufferGeometry();
-  // 2 triangles forming a swept gull wing extending along +z (0..0.95m)
-  const verts = new Float32Array([
-    0.18, 0.0, 0.0,
-    -0.18, 0.0, 0.0,
-    0.04, 0.06, 0.55,
-    0.04, 0.06, 0.55,
-    -0.18, 0.0, 0.0,
-    -0.24, -0.02, 0.98,
-  ]);
-  wingGeom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-  wingGeom.computeVertexNormals();
-
-  const birdMat = new THREE.MeshStandardMaterial({
-    color: 0xe8e4dc,
-    roughness: 0.7,
-    side: THREE.DoubleSide,
-  });
-
-  const birds = [];
-  for (let i = 0; i < 8; i++) {
-    const bird = new THREE.Group();
-    const leftWing = new THREE.Mesh(wingGeom, birdMat);
-    leftWing.scale.z = -1;
-    const rightWing = new THREE.Mesh(wingGeom, birdMat);
-    bird.add(leftWing, rightWing);
-    group.add(bird);
-
-    birds.push({
-      bird,
-      leftWing,
-      rightWing,
-      phase: i * 1.17,
-      speed: 0.22 + (i % 3) * 0.06,
-      radiusX: 70 + (i % 4) * 32,
-      radiusZ: 45 + (i % 3) * 25,
-      centerX: -95 - (i % 3) * 45,
-      baseY: 16 + (i % 4) * 7.5,
-    });
-  }
-
-  return {
-    group,
-    update(time, shipPos) {
-      for (const b of birds) {
-        const ang = time * b.speed + b.phase;
-        const x = shipPos.x + b.centerX + Math.cos(ang) * b.radiusX;
-        const z = shipPos.z + Math.sin(ang) * b.radiusZ;
-        const y = b.baseY + Math.sin(time * 0.8 + b.phase) * 3.2;
-
-        const nextAng = ang + 0.05;
-        const nx = shipPos.x + b.centerX + Math.cos(nextAng) * b.radiusX;
-        const nz = shipPos.z + Math.sin(nextAng) * b.radiusZ;
-
-        b.bird.position.set(x, y, z);
-        b.bird.rotation.y = Math.atan2(-(nz - z), nx - x);
-
-        const flap = Math.sin(time * 5.5 + b.phase) * 0.35 * (0.5 + 0.5 * Math.sin(time * 0.7 + b.phase));
-        b.leftWing.rotation.x = -flap;
-        b.rightWing.rotation.x = flap;
-      }
-    },
-  };
-}
-
-/**
  * Create and manage frothy sea spray, 2x2-atlas funnel smoke, funnel steam wisps, and seabirds.
  */
 export function createOceanEffects(scene, shipData) {
@@ -813,6 +744,9 @@ export function createOceanEffects(scene, shipData) {
   let bowSpray = null;
   const plumeAnchors = [0, 1, 2].map(() => new THREE.Vector3());
   const plumeStrength = [0, 0, 0];
+  const steamAnchors = [0, 1, 2].map(() => new THREE.Vector3());
+  const steamStrength = [0, 0, 0];
+  const shipVel = new THREE.Vector3();
   const sprayAtlas = makeSpraySprites();
   const smokeAtlas = makeSmokeSprites();
   const steamTex = createSoftSpriteTexture(128);
@@ -833,13 +767,30 @@ export function createOceanEffects(scene, shipData) {
   const glowPool = new AdditiveGlowPool(900, starTex);
   scene.add(glowPool.points);
 
-  const seabirds = createSeabirds();
-  scene.add(seabirds.group);
+  const wildlife = new Wildlife(scene);
+  let seaNow = null;
+  const seaAt = (x, z) => getWaveHeight(x, z, seaNow.time, seaNow.state);
+  // Water knocked up where something breaks the surface
+  const splash = (x, y, z, vx, vz, size) => {
+    for (let i = 0; i < 16 * size + 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const out = Math.random() * 1.9 * size;
+      burstPool.spawn(
+        x + Math.cos(a) * 0.3, y + 0.05, z + Math.sin(a) * 0.3,
+        vx + Math.cos(a) * out, 1.4 + Math.random() * 3.0 * size, vz + Math.sin(a) * out,
+        0.95, 0.98, 1.0,
+        0.55 + Math.random() * 0.4, 0.12 + 0.14 * Math.random(), 0.5 + 0.5 * size, 0.42,
+        -9.8, 0.5
+      );
+    }
+    for (let i = 0; i < 4; i++) {
+      foamPool.spawn(x + (Math.random() - 0.5) * 1.4, y + 0.1, z + (Math.random() - 0.5) * 1.4, vx * 0.1, 0, vz * 0.1, 1.6 + Math.random(), 0.6, 1.9 * size, 0.2);
+    }
+  };
 
   const tmpVec = new THREE.Vector3();
   let foamAccum = 0;
   let smokeAccum = 0;
-  let steamAccum = 0;
   let churnAccum = 0;
 
   const activeRockets = [];
@@ -857,6 +808,10 @@ export function createOceanEffects(scene, shipData) {
     nightFactor: 0.0,
     shipSpeed: 11.0,
     shipYaw: 0,
+    shipCourse: null, // where she is actually going, when that is not where she points
+    blowOff: 0, // steam let go by the safety valves
+    whistle: 0,
+    wash: null, // how hard the screws are working the water, -1 to 1.6
     churnOrigin: new THREE.Vector3(),
     churnRX: 10,
     churnRZ: 10,
@@ -960,7 +915,7 @@ export function createOceanEffects(scene, shipData) {
     steamPoints: steamPool.points,
     burstPoints: burstPool.points,
     glowPoints: glowPool.points,
-    birdGroup: seabirds.group,
+    wildlife,
 
     setEffectRates(next) {
       Object.assign(rates, next);
@@ -1268,7 +1223,17 @@ export function createOceanEffects(scene, shipData) {
         bowSmokeActive: true,
         nightFactor: 0.0,
         churnRate: 0.0,
+        shipCourse: null,
+        blowOff: 0,
+        whistle: 0,
+        wash: null,
       });
+    },
+
+    /** The ship's velocity over the ground. */
+    get shipVelocity() {
+      const c = rates.shipCourse ?? rates.shipYaw;
+      return shipVel.set(Math.cos(c) * rates.shipSpeed, 0, -Math.sin(c) * rates.shipSpeed);
     },
 
     update(dt, time, shipGroup, sunDir, sunColor, pointScale, seaState = 1.0, camera = null, flareLight = null, sunIrradiance = null, ambient = null) {
@@ -1304,10 +1269,8 @@ export function createOceanEffects(scene, shipData) {
         steamPool.material.uniforms.uColor.value.copy(amb).multiplyScalar(1.25).add(tmpLight.copy(irr).multiplyScalar(0.12));
       }
 
-      seabirds.group.visible = (rates.nightFactor || 0) < 0.45;
-      if (seabirds.group.visible) {
-        seabirds.update(time, shipGroup.position);
-      }
+      seaNow = { time, state: seaState };
+      wildlife.update(dt, time, shipGroup.position, rates.shipYaw, this.shipVelocity, WIND, rates.nightFactor || 0, rates.shipCourse !== null, seaAt, splash);
 
       // Update falling parachute flare stars leaving long sparkling smoke tails
       for (let f = activeFlares.length - 1; f >= 0; f--) {
@@ -1454,7 +1417,8 @@ export function createOceanEffects(scene, shipData) {
         const syw = Math.sin(rates.shipYaw);
         const fx = sx + aft * cyw + spreadZ * syw;
         const fz = sz - aft * syw + spreadZ * cyw;
-        const va = -1.0 - Math.random() * 1.4;
+        // Thrown aft by screws going ahead, forward along her sides when they are backing
+        const va = (rates.wash ?? 1) < 0 ? 2.2 + Math.random() * 2.6 : -1.0 - Math.random() * 1.4;
         const vs = spreadZ * 0.22 + (Math.random() - 0.5) * 1.1;
         const wh = getWaveHeight(fx, fz, time, seaState);
         foamPool.spawn(
@@ -1516,18 +1480,9 @@ export function createOceanEffects(scene, shipData) {
       foamPool.rotAttr.needsUpdate = true;
       foamPool.tileAttr.needsUpdate = true;
 
-      // Spawn smoke at funnels 1-3 & steam wisps at forward steam pipes using dynamic world anchors
       smokeAccum += dt * 26 * rates.smokeIntensity;
       const smokeSpawns = Math.min(4, Math.floor(smokeAccum));
       smokeAccum -= smokeSpawns;
-
-      steamAccum += dt * 18 * rates.steamBoost;
-      const steamSpawns = Math.min(8, Math.floor(steamAccum));
-      steamAccum -= steamSpawns;
-
-      if (smokeSpawns > 0 || steamSpawns > 0) {
-        shipGroup.updateMatrixWorld(true);
-      }
 
       // Funnel smoke is volumetric: hand the plume each funnel mouth and how hard it is smoking
       if (plume) {
@@ -1537,10 +1492,16 @@ export function createOceanEffects(scene, shipData) {
           if (!anchors[idx]) continue;
           anchors[idx].getWorldPosition(plumeAnchors[idx]);
           const on = rates.bowSmokeActive && plumeAnchors[idx].y > 1.5 && (!rates.funnelActive || rates.funnelActive[idx]);
-          plumeStrength[idx] = on ? rates.smokeIntensity * [1.0, 0.9, 0.72][idx] : 0;
+          // The stokers work in turns, so each funnel thickens and thins in its own time
+          const fired = 0.90 + 0.16 * Math.sin(time * 0.21 + idx * 2.4) + 0.10 * Math.sin(time * 0.53 + idx * 4.1);
+          plumeStrength[idx] = on ? rates.smokeIntensity * [1.0, 0.9, 0.72][idx] * fired : 0;
+          if (shipData.steamVentAnchors?.[idx]) shipData.steamVentAnchors[idx].getWorldPosition(steamAnchors[idx]);
+          const whistle = idx < 2 ? rates.whistle : 0;
+          steamStrength[idx] = on ? Math.min(1.5, Math.max(0.035, rates.blowOff, (rates.steamBoost - 1) / 8) * [1, 0.95, 0.85][idx] + whistle) : 0;
         }
-        if (!plume.ready) plume.prewarm(plumeAnchors, rates.shipSpeed, plumeStrength);
-        plume.update(dt, plumeAnchors, plumeStrength);
+        const vel = this.shipVelocity;
+        if (!plume.ready) plume.prewarm(plumeAnchors, vel, plumeStrength);
+        plume.update(dt, plumeAnchors, plumeStrength, steamAnchors, steamStrength, vel);
       }
 
       if (smokeSpawns > 0 && rates.brokenShafts && shipData.funnelCasingAnchors) {
@@ -1558,30 +1519,6 @@ export function createOceanEffects(scene, shipData) {
               (Math.random() - 0.5) * 2.0,
               5.5 + Math.random() * 2.5,
               3.0, 14.0, 0.16
-            );
-          }
-        }
-      }
-
-      if (steamSpawns > 0 && shipData.steamVentAnchors && rates.bowSmokeActive) {
-        const vAnchors = shipData.steamVentAnchors;
-        for (let idx = 0; idx < vAnchors.length; idx++) {
-          const activeFlag = rates.funnelActive ? rates.funnelActive[idx] : idx !== 0 || rates.funnel1Active;
-          if (!activeFlag) continue;
-          vAnchors[idx].getWorldPosition(tmpVec);
-          if (tmpVec.y < 1.5) continue;
-          for (let s = 0; s < steamSpawns; s++) {
-            steamPool.spawn(
-              tmpVec.x + (Math.random() - 0.5) * 0.4,
-              tmpVec.y + Math.random() * 0.3,
-              tmpVec.z + (Math.random() - 0.5) * 0.4,
-              -0.8 + (Math.random() - 0.5) * 1.2,
-              2.2 + Math.random() * 2.4 * Math.min(2.2, rates.steamBoost * 0.5),
-              0.6 + (Math.random() - 0.5) * 0.8,
-              2.2 + Math.random() * 1.4,
-              0.8,
-              4.5 + Math.min(4.0, rates.steamBoost * 0.6),
-              Math.min(0.26, (0.12 + Math.random() * 0.04) * Math.min(2.0, rates.steamBoost * 0.4))
             );
           }
         }
@@ -1716,6 +1653,7 @@ export function createOceanEffects(scene, shipData) {
       foamPool.shiftX(dx);
       smokePool.shiftX(dx);
       if (plume) plume.shiftX(dx);
+      wildlife.shiftX(dx);
       if (bowSpray) bowSpray.shiftX(dx);
       steamPool.shiftX(dx);
       burstPool.shiftX(dx);

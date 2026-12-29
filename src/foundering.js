@@ -568,6 +568,11 @@ export function simulateFoundering(options = {}) {
             if (wy < 0) q += orifice(co.open / 4, -wy - Math.max(0, co.level - wy));
           }
         }
+        // Once she is under, the sea crushes the air still trapped aft and the decks that held it,
+        // so nothing is left to float her up again
+        if (ev.gone < Infinity && body === stern) {
+          q += (co.room - co.vol) * 0.3 * smooth(4, 45, -body.worldY(mid, 0));
+        }
         const dv = clamp(q * h, -co.vol, Math.max(0, co.room - co.vol));
         co.vol += dv;
         gained += dv;

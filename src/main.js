@@ -9,7 +9,7 @@ import { Ocean } from './Ocean.js';
 import { SkySystem, SUN_IRRADIANCE, skyRadiance } from './atmosphere.js';
 import { createStarfield } from './stars.js';
 import { ScenePass } from './post.js';
-import { FunnelPlume } from './plume.js';
+import { FunnelPlume, WIND } from './plume.js';
 import { createOceanEffects } from './effects.js';
 import { BowSpray } from './bowspray.js';
 import { CameraController } from './camera.js';
@@ -38,6 +38,7 @@ const sunValue = document.getElementById('sun-value');
 const seaSlider = document.getElementById('sea-slider');
 const seaValue = document.getElementById('sea-value');
 const shotNameEl = document.getElementById('shot-name');
+const shipSpeedEl = document.getElementById('ship-speed');
 
 // Renderer
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -283,7 +284,10 @@ function syncUI() {
 
 /** The sinking is worked out for a ship on her first course, so put her back on it before it begins. */
 function straighten() {
-  if (Math.abs(helm.yaw) > 1e-4 || ship.position.z) effects.clearTransientSmoke();
+  if (Math.abs(helm.yaw) > 1e-4 || ship.position.z || Math.abs(helm.speed - 11) > 0.5) {
+    effects.clearTransientSmoke();
+    ocean.wake.clear();
+  }
   helm.reset();
   ship.position.z = 0;
   ship.rotation.set(0, 0, 0);
@@ -300,6 +304,7 @@ function resetSinking() {
   if (!sinking.active) return;
   sinking.reset(currentSunEmissive);
   helm.reset();
+  ocean.wake.clear();
   ship.position.y = 0;
   ship.position.z = 0;
   ship.rotation.set(0, 0, 0);
@@ -356,6 +361,8 @@ seaSlider.addEventListener('input', (e) => {
   seaValue.textContent = seaState.toFixed(1);
 });
 
+const WHISTLE = 2.8; // seconds
+let whistleLeft = 0;
 let uiVisible = true;
 window.addEventListener('keydown', (e) => {
   if (e.target && e.target.tagName === 'INPUT') return;
@@ -369,6 +376,11 @@ window.addEventListener('keydown', (e) => {
   } else if (key === 'h') {
     uiVisible = !uiVisible;
     uiLayer.classList.toggle('ui-hidden', !uiVisible);
+  } else if (key === 'f') {
+    if (!e.repeat && !sinking.active && whistleLeft <= 0) {
+      whistleLeft = WHISTLE;
+      audio.playWhistle(WHISTLE);
+    }
   } else if (key === 'i') {
     if (sinking.active) resetSinking();
     else startSinking();
@@ -490,6 +502,7 @@ const clock = new THREE.Clock();
 const sunProj = new THREE.Vector3();
 const smokeSun = new THREE.Color();
 const viewDir = new THREE.Vector3();
+const apparentWind = new THREE.Vector3();
 const smokeSky = new THREE.Color();
 let simTime = 0;
 let firstFrameRendered = false;
@@ -514,6 +527,7 @@ function frame(dt) {
     cameraController.shiftWorld(back);
     effects.shiftWorld(back);
     sinking.shiftWorld(back);
+    ocean.wake.shiftX(back);
   }
 
   // Ship motion & sinking choreography
@@ -523,6 +537,7 @@ function frame(dt) {
     shipData.update(simTime, sinkResult.propSpeed, true);
   } else {
     helm.update(dt, ship.position);
+    whistleLeft = Math.max(0, whistleLeft - dt);
     const cy = Math.cos(helm.yaw);
     const sy = Math.sin(helm.yaw);
     const seaAt = (lx, lz) => getWaveHeight(ship.position.x + lx * cy + lz * sy, ship.position.z - lx * sy + lz * cy, simTime, seaState);
@@ -542,11 +557,30 @@ function frame(dt) {
     smoothedRoll += (targetRoll - smoothedRoll) * lp;
 
     ship.position.y = smoothedShipY;
-    ship.rotation.set(smoothedRoll + helm.heel, helm.yaw, smoothedPitch);
-    shipData.update(simTime, helm.speed / 11);
+    ship.rotation.set(smoothedRoll + helm.heel, helm.yaw, smoothedPitch + helm.trim);
+    shipData.update(simTime, helm.revs / 11);
     shipData.setRudderAngle(-helm.rudder * 0.6);
-    effects.setEffectRates({ nightFactor: currentNightFactor, shipYaw: helm.yaw, shipSpeed: helm.speed, foamRate: Math.min(1.1, helm.wake) });
+    effects.setEffectRates({
+      nightFactor: currentNightFactor,
+      shipYaw: helm.yaw,
+      shipCourse: helm.course,
+      shipSpeed: helm.speed,
+      foamRate: helm.drive,
+      wash: helm.revs < 0 ? -1 : 1,
+      smokeIntensity: helm.smoke,
+      blowOff: helm.excess,
+      whistle: whistleLeft > 0 ? 0.9 : 0,
+    });
   }
+
+  // The wind she feels is the true wind less her own way
+  apparentWind.copy(WIND).sub(effects.shipVelocity);
+  shipData.setWind(apparentWind, dt);
+  const way = sinkResult ? effects.shipVelocity.length() : helm.speed;
+  audio.underWay({ speed: way, revs: sinkResult ? sinkResult.propSpeed * 11 : helm.revs, wind: apparentWind.length(), vent: sinkResult ? 0 : helm.excess });
+  const knots = Math.round(Math.abs(way) * 1.944);
+  const readout = knots === 0 ? 'Stopped' : `${knots} kn${way < 0 ? ' astern' : ''}`;
+  if (shipSpeedEl.textContent !== readout) shipSpeedEl.textContent = readout;
 
   // Sun light & cold night starlight/moonlight rim follow ship (illuminating port hull & rising stern propellers)
   const lightTargetY = Math.max(ship.position.y, -5);
@@ -613,6 +647,7 @@ function frame(dt) {
     smokeSky.copy(sky.ambientColor).addScalar(0.004)
   );
 
+  const sprayRate = sinkResult ? effects.foamRate : helm.spray;
   bowSpray.update(
     dt,
     simTime,
@@ -621,7 +656,7 @@ function frame(dt) {
     seaState,
     camera,
     pixelHeight,
-    effects.foamRate
+    sprayRate
   );
   {
     // Where the sea stands against the plating, in the hull's own heights
@@ -631,7 +666,7 @@ function frame(dt) {
     const level = (lx) =>
       getWaveHeight(ship.position.x + lx * cosYaw, ship.position.z - lx * sinYaw, simTime, seaState) - ship.position.y - Math.sin(ship.rotation.z) * lx;
     u.uWetTex.value = ocean.material.uniforms.uFoamTex.value;
-    u.uDrench.value.set(level(132), level(92), bowSpray.drench, effects.foamRate);
+    u.uDrench.value.set(level(132), level(92), bowSpray.drench, sprayRate);
   }
 
   // Sun position on screen; occlusion is resolved from the depth buffer on the GPU
