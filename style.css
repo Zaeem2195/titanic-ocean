@@ -276,3 +276,10 @@ canvas {
     display: none;
   }
 }
+
+@media (max-width: 480px) {
+  .mode-group {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
