@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>R.M.S. Titanic · Ocean Sunset 3D</title>
+  <link rel="icon" href="data:," />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Inter:wght@300;400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="loading-overlay">
+    <div class="loading-box">
+      <div class="loading-title">R.M.S. TITANIC</div>
+      <div class="loading-sub">Forging steel &amp; swells…</div>
+    </div>
+  </div>
+
+  <div id="ui-layer">
+    <header class="title-block">
+      <h1>R.M.S. TITANIC</h1>
+      <p>Olympic-class liner · 1912 · Replica</p>
+    </header>
+
+    <div id="action-banner" class="action-banner hidden" aria-live="polite"></div>
+
+    <footer class="control-panel">
+      <div class="mode-group">
+        <button id="btn-cinematic" class="mode-btn active" type="button">Cinematic</button>
+        <button id="btn-free" class="mode-btn" type="button">Free Camera</button>
+        <button id="btn-film" class="mode-btn active" type="button">Film FX</button>
+        <button id="btn-sound" class="mode-btn active" type="button">Audio</button>
+        <button id="btn-sink" class="mode-btn sink-btn" type="button">Iceberg / Sink</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <label class="sun-control" for="sun-slider">
+        <span class="label-text">Sun</span>
+        <input id="sun-slider" type="range" min="-6" max="20" step="0.1" value="3" />
+        <span id="sun-value" class="value-text">3.0°</span>
+      </label>
+
+      <label class="sun-control" for="sea-slider">
+        <span class="label-text">Sea</span>
+        <input id="sea-slider" type="range" min="0" max="2" step="0.05" value="1.0" />
+        <span id="sea-value" class="value-text">1.0</span>
+      </label>
+
+      <div class="divider"></div>
+
+      <div class="shot-info">
+        <span class="shot-label">Camera</span>
+        <span id="shot-name" class="shot-name">Into the Sunset</span>
+      </div>
+
+      <div class="divider"></div>
+
+      <div class="hint">WASD drive · I sink · M audio · C cam · G FX · H UI · 1–7</div>
+    </footer>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
